@@ -66,7 +66,7 @@ describe("@ame/openclaw-ame-memory sibling package", () => {
   it("validates package.json metadata and src/index.ts re-export", () => {
     const pkg = readJson("package.json");
     assert.equal(pkg.name, "@ame/openclaw-ame-memory");
-    assert.equal(pkg.version, "0.2.0");
+    assert.equal(pkg.version, "0.2.1");
     assert.equal(pkg.license, "MIT");
     assert.equal(pkg.type, "module");
     assert.equal(pkg.main, "./dist/index.js");
@@ -90,7 +90,7 @@ describe("@ame/openclaw-ame-memory sibling package", () => {
     assert.equal(oc.build?.openclawVersion, ">=2026.12.0");
 
     const deps = pkg.dependencies as Record<string, string>;
-    assert.equal(deps["@ame/openclaw-ame"], "^0.2.0");
+    assert.equal(deps["@ame/openclaw-ame"], "^0.2.1");
 
     const entrySource = readFileSync(resolve(PKG_ROOT, "src/index.ts"), "utf8");
     assert.match(entrySource, /import\s*\{\s*createAmeMemoryPlugin\s*\}\s*from\s*"@ame\/openclaw-ame"/);

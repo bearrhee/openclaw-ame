@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1216,7 +1217,7 @@ export async function runOpenClawAmeCli(
     if (!baseRes.ok) return fail(baseRes.error, "invalid_base_url");
     const distillPreferences = !getBoolFlag(flags, "no-distill-preferences");
     const force = getBoolFlag(flags, "force");
-    const turnId = getStringFlag(flags, "turn-id") ?? "cli-manual";
+    const turnId = getStringFlag(flags, "turn-id") ?? `cli-manual-${randomUUID()}`;
     const idempotencyKey = createIdempotencyKey([
       mindId,
       "consolidate",
@@ -1230,6 +1231,9 @@ export async function runOpenClawAmeCli(
       const plan = {
         ok: true,
         networkCalls: 0,
+        mindId,
+        turnId,
+        idempotencyKey,
         requests: [
           {
             method: "POST",
@@ -1242,7 +1246,11 @@ export async function runOpenClawAmeCli(
           },
         ],
       };
-      emitResult(jsonMode, plan, `POST ${url}`);
+      emitResult(
+        jsonMode,
+        plan,
+        `POST ${url} (turnId=${turnId}, idempotencyKey=${idempotencyKey})`,
+      );
       return 0;
     }
 
@@ -1255,12 +1263,33 @@ export async function runOpenClawAmeCli(
       });
       emitResult(
         jsonMode,
-        { ok: true, mindId, idempotencyKey, result: res },
-        `consolidate ok: mindId=${mindId} idempotencyKey=${idempotencyKey}`,
+        { ok: true, mindId, turnId, idempotencyKey, result: res },
+        `consolidate ok: mindId=${mindId} turnId=${turnId} idempotencyKey=${idempotencyKey}`,
       );
       return 0;
     } catch (err) {
-      return fail(err instanceof Error ? err.message : String(err), "consolidate_failed");
+      const message = err instanceof Error ? err.message : String(err);
+      if (jsonMode) {
+        writeOut(
+          `${JSON.stringify(
+            {
+              ok: false,
+              error: "consolidate_failed",
+              message,
+              turnId,
+              idempotencyKey,
+              retryHint: `Retry with --turn-id ${turnId}`,
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      } else {
+        writeErr(
+          `Error: consolidate failed (turnId=${turnId}, idempotencyKey=${idempotencyKey}; retry with --turn-id ${turnId}): ${message}\n`,
+        );
+      }
+      return 1;
     }
   }
 

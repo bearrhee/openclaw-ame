@@ -26,7 +26,7 @@ Ready-to-submit listing metadata, manifest verification matrix, and zero-network
 | Field | `@ame/openclaw-ame` (`openclaw.plugin.json`) | `@ame/openclaw-ame-memory` (`openclaw.plugin.json`) |
 | --- | --- | --- |
 | `id` | `"ame"` | `"ame-memory"` |
-| `version` (`package.json`) | `"0.2.0"` | `"0.2.0"` |
+| `version` (`package.json`) | `"0.2.1"` | `"0.2.1"` |
 | `license` | `"MIT"` | `"MIT"` |
 | `engines.node` | `">=22"` | `">=22"` |
 | `openclaw.extensions` | `["./dist/index.js"]` | `["./dist/index.js"]` |
@@ -41,7 +41,7 @@ Ready-to-submit listing metadata, manifest verification matrix, and zero-network
 | `main` / `entry` / `hooks` / `slots` in manifest | *(none — schema only)* | *(none — schema only)* |
 | `apiKey` `SecretRef` | Yes (`uiHints.apiKey.secretRef: true`, env `SecretRef` accepted) | Yes (`uiHints.apiKey.secretRef: true`, env `SecretRef` accepted) |
 | `receiptPublicKeyPem` `SecretRef` | No (`sensitive: false`, `secretRef: false`, plain SPKI public key string only) | No (`sensitive: false`, `secretRef: false`, plain SPKI public key string only) |
-| Runtime `dependencies` | `{}` (zero runtime npm dependencies) | `{ "@ame/openclaw-ame": "^0.2.0" }` (sibling package only; zero external third-party runtime dependencies) |
+| Runtime `dependencies` | `{}` (zero runtime npm dependencies) | `{ "@ame/openclaw-ame": "^0.2.1" }` (sibling package only; zero external third-party runtime dependencies) |
 | Packaged `files` | `dist`, `openclaw.plugin.json`, `openclaw.memory.plugin.json`, `SKILL.md`, `README.md`, `SECURITY-BOUNDARIES.md`, `LICENSE`, `docs` | `dist`, `openclaw.plugin.json`, `README.md`, `SKILL.md`, `LICENSE` |
 
 > Legacy manifest `openclaw.memory.plugin.json` (`id: "ame"`, `kind: "memory"`) remains bundled inside `@ame/openclaw-ame` for backwards compatibility. Do not activate it simultaneously with `@ame/openclaw-ame-memory`.

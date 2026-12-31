@@ -1,6 +1,6 @@
 {
   "name": "@ame/openclaw-ame-memory",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Canonical MIT OpenClaw exclusive memory plugin backed by Artificial Mind Engine (AME) Stateful /v1/minds/* with D3 revocation epoch fencing and Ed25519 receipt verification.",
   "license": "MIT",
   "type": "module",
@@ -32,7 +32,7 @@
     }
   },
   "dependencies": {
-    "@ame/openclaw-ame": "^0.2.0"
+    "@ame/openclaw-ame": "^0.2.1"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

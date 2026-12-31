@@ -34,7 +34,11 @@ import {
   type SubtaskExperienceCard,
 } from "./experience.js";
 import {
+  CHECKPOINT_PREFIX,
+  RECALL_DATA_BOUNDARY_NOTICE,
   formatRecalledMemories,
+  resolveMemoryTrustMetadata,
+  sanitizeRecalledText,
   type MemoryProvenance,
 } from "./prompt-format.js";
 
@@ -301,6 +305,25 @@ const EXCLUDED_CONTENT_BLOCK_TYPES = new Set([
   "function_call",
   "function_result",
 ]);
+
+const RESERVED_STORE_TAGS: ReadonlySet<string> = new Set([
+  "compaction_v2",
+  "supersedes",
+  "dynamic_update",
+  "has_error_sig",
+  "untrusted_external",
+]);
+
+function sanitizeOptionalRecalledString(value: unknown): string | undefined {
+  return typeof value === "string" ? sanitizeRecalledText(value) : undefined;
+}
+
+function sanitizeOptionalRecalledStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => sanitizeRecalledText(entry));
+}
 
 export const MODE1_FORGET_REFUSAL_MESSAGE =
   "ame_forget_selective is refused in safety_sidecar (Mode 1) mode because coexisting memory plugins (such as OpenClaw built-in memory) may retain copies outside AME revocation authority, causing coexistence leakage. Switch to exclusive_memory (Mode 2) with openclaw.memory.plugin.json to enable selective D3 erasure." as const;
@@ -850,6 +873,7 @@ function buildAmePlugin(opts: {
         api.registerTool?.(tool);
       };
       let openedWithMemoryBackend = false;
+      const coexistingMinds = new Set<string>();
 
       const client = new AmeClient({
         baseUrl: cfg.baseUrl!,
@@ -1096,8 +1120,16 @@ function buildAmePlugin(opts: {
           : cfg.mindId;
       const resolveSessionId = (ctx?: OpenClawHookContext): string =>
         normalizeSessionId(ctx?.sessionId ?? ctx?.sessionKey ?? resolveMindId(ctx));
-      const isMemoryBackendCoexisting = (ctx?: OpenClawHookContext): boolean =>
-        cfg.memoryBackend === true || ctx?.memoryBackend === true;
+      const isMemoryBackendCoexisting = (ctx?: OpenClawHookContext, explicitMindId?: string): boolean => {
+        if (cfg.memoryBackend === true || openedWithMemoryBackend || ctx?.memoryBackend === true) {
+          return true;
+        }
+        const targetMindId =
+          typeof explicitMindId === "string" && explicitMindId.trim().length > 0
+            ? explicitMindId.trim()
+            : resolveMindId(ctx);
+        return coexistingMinds.has(targetMindId);
+      };
       const logWarn = (msg: string): void => {
         api.logger?.warn?.(`[${pluginId}] ${redactSecrets(msg, cfg.apiKey)}`);
       };
@@ -1375,17 +1407,32 @@ function buildAmePlugin(opts: {
         memoryId: string,
         publicKeyPemOverride?: string,
         expectedKeyIdOverride?: string,
-      ): Promise<{
-        ok: boolean;
-        receipt: RevocationReceipt;
-        revocationEpoch: number;
-        receiptVerification?: VerifyReceiptResult;
-      }> => {
+        ctx?: OpenClawHookContext,
+      ): Promise<
+        | {
+            ok: boolean;
+            receipt: RevocationReceipt;
+            revocationEpoch: number;
+            receiptVerification?: VerifyReceiptResult;
+          }
+        | {
+            ok: false;
+            error: "refused_in_coexisting_memory_backend_mode";
+            message: string;
+          }
+      > => {
         // Pause queued writes without prematurely committing a local revocationEpoch bump.
         // Commit only after DELETE succeeds; roll back (release with unchanged epoch) on failure.
         const releaseDeleteFence = client.beginPendingDelete(mindId);
         try {
           return await client.enqueueDeleteForMind(mindId, async () => {
+            if (isMemoryBackendCoexisting(ctx, mindId)) {
+              return {
+                ok: false as const,
+                error: "refused_in_coexisting_memory_backend_mode" as const,
+                message: MEMORY_BACKEND_COEXISTENCE_REFUSAL_MESSAGE,
+              };
+            }
             let receipt: RevocationReceipt;
             try {
               receipt = await client.revokeMemory(mindId, memoryId);
@@ -1425,7 +1472,11 @@ function buildAmePlugin(opts: {
         defaultMindId: string,
         openMemoryBackend = false,
       ): MemoryProviderHandle => {
-        const coexisting = cfg.memoryBackend === true || openMemoryBackend;
+        const coexisting =
+          cfg.memoryBackend === true ||
+          openedWithMemoryBackend ||
+          openMemoryBackend ||
+          coexistingMinds.has(defaultMindId);
         const pickMindId = (overrideMindId?: string): string =>
           typeof overrideMindId === "string" && overrideMindId.trim().length > 0
             ? overrideMindId.trim()
@@ -1471,7 +1522,9 @@ function buildAmePlugin(opts: {
             return null;
           },
           store(input, ctx) {
-            if (cfg.memoryBackend === true || openMemoryBackend || ctx?.memoryBackend === true) {
+            const { idempotencyKey: explicitKey, mindId: inputMindId, ...rest } = input;
+            const targetMindId = pickMindId(ctx?.mindId ?? inputMindId);
+            if (openMemoryBackend || isMemoryBackendCoexisting(ctx, targetMindId)) {
               return Promise.reject(
                 new AmeClientError(
                   "refused_in_coexisting_memory_backend_mode",
@@ -1480,8 +1533,6 @@ function buildAmePlugin(opts: {
                 ),
               );
             }
-            const { idempotencyKey: explicitKey, mindId: inputMindId, ...rest } = input;
-            const targetMindId = pickMindId(ctx?.mindId ?? inputMindId);
             const binding = resolveRunEpochBinding(targetMindId, ctx);
             if (binding.kind === "missing_turn_epoch") {
               client.recordDroppedStaleWrite();
@@ -1535,6 +1586,13 @@ function buildAmePlugin(opts: {
                 ]);
               return client.enqueueForMind(targetMindId, async () => {
                 await client.awaitPendingDeletes(targetMindId);
+                if (openMemoryBackend || isMemoryBackendCoexisting(ctx, targetMindId)) {
+                  throw new AmeClientError(
+                    "refused_in_coexisting_memory_backend_mode",
+                    MEMORY_BACKEND_COEXISTENCE_REFUSAL_MESSAGE,
+                    { bodyError: "refused_in_coexisting_memory_backend_mode" },
+                  );
+                }
                 if (client.isStaleWrite(targetMindId, capturedEpoch, capturedFenceGen)) {
                   client.recordDroppedStaleWrite();
                   return null;
@@ -2064,7 +2122,7 @@ function buildAmePlugin(opts: {
           }
           return { capture: undefined, clearedAnonymous: false };
         };
-        if (isMemoryBackendCoexisting(ctx)) {
+        if (isMemoryBackendCoexisting(ctx, mindId)) {
           clearActiveSessionRun();
           logWarn("agent_end skipped: refused_in_coexisting_memory_backend_mode");
           return;
@@ -2147,6 +2205,10 @@ function buildAmePlugin(opts: {
         void client
           .enqueueForMind(mindId, async () => {
             await client.awaitPendingDeletes(mindId);
+            if (isMemoryBackendCoexisting(ctx, mindId)) {
+              logWarn("agent_end skipped: refused_in_coexisting_memory_backend_mode");
+              return;
+            }
             if (client.isStaleWrite(mindId, capturedEpoch, capturedFenceGen)) {
               client.recordDroppedStaleWrite();
               return;
@@ -2170,6 +2232,10 @@ function buildAmePlugin(opts: {
             }
             if (assistantContent && assistantIdempotencyKey) {
               await client.awaitPendingDeletes(mindId);
+              if (isMemoryBackendCoexisting(ctx, mindId)) {
+                logWarn("agent_end skipped: refused_in_coexisting_memory_backend_mode");
+                return;
+              }
               if (client.isStaleWrite(mindId, capturedEpoch, capturedFenceGen)) {
                 client.recordDroppedStaleWrite();
                 return;
@@ -2239,12 +2305,16 @@ function buildAmePlugin(opts: {
         api.registerMemoryCapability?.({
           providerRuntime: {
             async open(ctx?: OpenClawHookContext) {
+              const openedMindId = resolveMindId(ctx);
               if (ctx?.memoryBackend === true) {
-                openedWithMemoryBackend = true;
+                coexistingMinds.add(openedMindId);
+                if (!(typeof ctx.mindId === "string" && ctx.mindId.trim().length > 0)) {
+                  openedWithMemoryBackend = true;
+                }
               }
               const provider = createMemoryProviderHandle(
-                resolveMindId(ctx),
-                ctx?.memoryBackend === true,
+                openedMindId,
+                isMemoryBackendCoexisting(ctx, openedMindId),
               );
               return {
                 provider,
@@ -2256,9 +2326,7 @@ function buildAmePlugin(opts: {
           providerFlushPlanResolver(ctx?: OpenClawHookContext): MemoryFlushPlan | null {
             const mindId = resolveMindId(ctx);
             if (
-              cfg.memoryBackend === true ||
-              openedWithMemoryBackend ||
-              ctx?.memoryBackend === true ||
+              isMemoryBackendCoexisting(ctx, mindId) ||
               !client.hasObservedRevocationEpoch(mindId) ||
               client.isEpochUncertain(mindId)
             ) {
@@ -2304,12 +2372,68 @@ function buildAmePlugin(opts: {
             const mindId = resolveMindId(ctx);
             const query = typeof args.query === "string" ? args.query.trim() : "";
             if (!query) throw new AmeClientError("invalid_request", "query is required");
-            return client.searchMemories(mindId, {
+            const raw = await client.searchMemories(mindId, {
               query,
               limit: typeof args.limit === "number" ? args.limit : cfg.recallTopK,
               category: typeof args.category === "string" ? args.category : undefined,
               includeRevoked: args.includeRevoked === true,
             });
+            const rawResults = Array.isArray(raw.results) ? raw.results : [];
+            const sanitizedResults = rawResults.map((item) => {
+              const trust = resolveMemoryTrustMetadata(item);
+              const assistantSummary = sanitizeOptionalRecalledString(item.assistantSummary);
+              const createdAt = sanitizeOptionalRecalledString(item.createdAt);
+              const speaker = sanitizeOptionalRecalledString(item.speaker);
+              const eventTimestampIso = sanitizeOptionalRecalledString(item.eventTimestampIso);
+              const occurredAt = sanitizeOptionalRecalledString(item.occurredAt);
+              const sourceMemoryIds = sanitizeOptionalRecalledStringArray(item.sourceMemoryIds);
+              const connectorId = sanitizeOptionalRecalledString(item.connectorId);
+              const category = sanitizeOptionalRecalledString(item.category);
+              const tags = sanitizeOptionalRecalledStringArray(item.tags);
+              const revokedAt = sanitizeOptionalRecalledString(item.revokedAt);
+              const supersededBy = sanitizeOptionalRecalledString(item.supersededBy);
+              return {
+                memoryId: sanitizeRecalledText(item.memoryId ?? ""),
+                mindId: sanitizeRecalledText(item.mindId ?? ""),
+                summary: sanitizeRecalledText(item.summary ?? ""),
+                content: sanitizeRecalledText(item.content ?? ""),
+                ...(assistantSummary !== undefined ? { assistantSummary } : {}),
+                salience: item.salience,
+                turnIndex: item.turnIndex,
+                ...(createdAt !== undefined ? { createdAt } : {}),
+                ...(typeof item.revoked === "boolean" ? { revoked: item.revoked } : {}),
+                ...(speaker !== undefined ? { speaker } : {}),
+                ...(eventTimestampIso !== undefined ? { eventTimestampIso } : {}),
+                ...(occurredAt !== undefined ? { occurredAt } : {}),
+                epistemicTier: trust.tier,
+                provenance: trust.provenance,
+                untrusted: !trust.trustedForReservedSlot,
+                ...(typeof item.revocationEpoch === "number" ? { revocationEpoch: item.revocationEpoch } : {}),
+                ...(sourceMemoryIds !== undefined ? { sourceMemoryIds } : {}),
+                ...(connectorId !== undefined ? { connectorId } : {}),
+                ...(category !== undefined ? { category } : {}),
+                ...(tags !== undefined ? { tags } : {}),
+                ...(revokedAt !== undefined ? { revokedAt } : {}),
+                score: item.score,
+                ...(typeof item.superseded === "boolean" ? { superseded: item.superseded } : {}),
+                ...(supersededBy !== undefined ? { supersededBy } : {}),
+                ...(typeof item.noiseScore === "number" ? { noiseScore: item.noiseScore } : {}),
+              };
+            });
+            const formattedContext = formatRecalledMemories(rawResults, {
+              profile: cfg.recallProfile ?? "chat",
+              maxTokens: cfg.recallMaxTokens,
+              sessionId: resolveSessionId(ctx),
+            });
+            return {
+              mindId: sanitizeRecalledText(raw.mindId ?? mindId),
+              query: sanitizeRecalledText(raw.query ?? query),
+              revocationEpoch: raw.revocationEpoch,
+              totalMatches: raw.totalMatches,
+              dataBoundaryNotice: RECALL_DATA_BOUNDARY_NOTICE,
+              formattedContext,
+              results: sanitizedResults,
+            };
           },
         });
 
@@ -2336,16 +2460,31 @@ function buildAmePlugin(opts: {
             const { args, ctx } = normalizeToolExecuteArgs(first, second, third);
             const denied = checkToolAuthorityDenied("ame_memory_store", ctx);
             if (denied) return denied;
-            if (isMemoryBackendCoexisting(ctx)) {
+            const mindId = resolveMindId(ctx);
+            const explicitMindId = typeof args.mindId === "string" ? args.mindId : undefined;
+            if (
+              isMemoryBackendCoexisting(ctx, mindId) ||
+              (explicitMindId !== undefined && isMemoryBackendCoexisting(ctx, explicitMindId))
+            ) {
               return {
                 ok: false,
                 error: "refused_in_coexisting_memory_backend_mode",
                 message: MEMORY_BACKEND_COEXISTENCE_REFUSAL_MESSAGE,
               };
             }
-            const mindId = resolveMindId(ctx);
             const content = typeof args.content === "string" ? args.content.trim() : "";
             if (!content) throw new AmeClientError("invalid_request", "content is required");
+            const rawCategory = typeof args.category === "string" ? args.category.trim() : "";
+            if (
+              rawCategory.toLowerCase() === "compaction_checkpoint" ||
+              content.trimStart().startsWith(CHECKPOINT_PREFIX)
+            ) {
+              return {
+                ok: false,
+                error: "reserved_category_or_prefix_refused",
+                message: "Use ame_checkpoint_save for compaction checkpoints",
+              };
+            }
             // Always bind D3 epoch/fence strictly from host ctx (never model args).
             const binding = resolveRunEpochBinding(mindId, ctx);
             if (binding.kind === "missing_turn_epoch") {
@@ -2370,34 +2509,56 @@ function buildAmePlugin(opts: {
                 reason: "stale_revocation_epoch",
               };
             }
-            const untrustedPaste = isUntrustedExternalPaste(content);
-            const rawTags = Array.isArray(args.tags)
-              ? args.tags.filter((t): t is string => typeof t === "string")
-              : [];
+            const untrustedPaste =
+              isUntrustedExternalPaste(content) ||
+              (typeof args.summary === "string" && isUntrustedExternalPaste(args.summary));
+            const sanitizedTags = (Array.isArray(args.tags) ? args.tags : [])
+              .filter((t): t is string => typeof t === "string")
+              .map((t) => t.trim())
+              .filter((t) => {
+                if (t.length === 0) return false;
+                const normalized = t.toLowerCase();
+                if (normalized.startsWith("provenance:")) return false;
+                if (RESERVED_STORE_TAGS.has(normalized)) return false;
+                return true;
+              });
             const tags = untrustedPaste
-              ? rawTags.includes("provenance:untrusted_external")
-                ? rawTags
-                : [...rawTags, "provenance:untrusted_external"]
-              : rawTags.length > 0
-                ? rawTags
+              ? [...sanitizedTags, "provenance:untrusted_external"]
+              : sanitizedTags.length > 0
+                ? sanitizedTags
                 : undefined;
             const epistemicTier = untrustedPaste
               ? "T0_uncorroborated"
               : "T1a_assistant_artifact";
             const provider = createMemoryProviderHandle(mindId);
-            const stored = await provider.store(
-              {
-                content,
-                summary: typeof args.summary === "string" ? args.summary : undefined,
-                speaker: typeof args.speaker === "string" ? args.speaker : undefined,
-                epistemicTier,
-                category: typeof args.category === "string" ? args.category : undefined,
-                tags,
-                salience: typeof args.salience === "number" ? args.salience : undefined,
-                idempotencyKey: typeof args.idempotencyKey === "string" ? args.idempotencyKey : undefined,
-              },
-              ctx,
-            );
+            let stored: MemoryRecord | null;
+            try {
+              stored = await provider.store(
+                {
+                  content,
+                  summary: typeof args.summary === "string" ? args.summary : undefined,
+                  speaker: typeof args.speaker === "string" ? args.speaker : undefined,
+                  epistemicTier,
+                  category: rawCategory.length > 0 ? rawCategory : undefined,
+                  tags,
+                  salience: typeof args.salience === "number" ? args.salience : undefined,
+                  idempotencyKey: typeof args.idempotencyKey === "string" ? args.idempotencyKey : undefined,
+                },
+                ctx,
+              );
+            } catch (err) {
+              if (
+                err instanceof AmeClientError &&
+                err.code === "refused_in_coexisting_memory_backend_mode"
+              ) {
+                return {
+                  ok: false,
+                  error: "refused_in_coexisting_memory_backend_mode",
+                  message: MEMORY_BACKEND_COEXISTENCE_REFUSAL_MESSAGE,
+                };
+              }
+              throw err;
+            }
             if (!stored) {
               return {
                 ok: false,
@@ -2429,7 +2590,8 @@ function buildAmePlugin(opts: {
             const { args, ctx } = normalizeToolExecuteArgs(first, second, third);
             const denied = checkToolAuthorityDenied("ame_forget_selective", ctx);
             if (denied) return denied;
-            if (isMemoryBackendCoexisting(ctx)) {
+            const mindId = resolveMindId(ctx);
+            if (isMemoryBackendCoexisting(ctx, mindId)) {
               return {
                 ok: false,
                 error: "refused_in_coexisting_memory_backend_mode",
@@ -2452,7 +2614,6 @@ function buildAmePlugin(opts: {
                 message: "Tool argument cannot override pinned receiptExpectedKeyId",
               };
             }
-            const mindId = resolveMindId(ctx);
             const memoryId = typeof args.memoryId === "string" ? args.memoryId.trim() : "";
             if (!memoryId) throw new AmeClientError("invalid_request", "memoryId is required");
             return executeSelectiveForget(
@@ -2460,6 +2621,7 @@ function buildAmePlugin(opts: {
               memoryId,
               rawPubKey || undefined,
               rawKeyId || undefined,
+              ctx,
             );
           },
         });
@@ -2561,14 +2723,14 @@ function buildAmePlugin(opts: {
             const { args, ctx } = normalizeToolExecuteArgs(first, second, third);
             const denied = checkToolAuthorityDenied("ame_checkpoint_save", ctx);
             if (denied) return denied;
-            if (isMemoryBackendCoexisting(ctx)) {
+            const mindId = resolveMindId(ctx);
+            if (isMemoryBackendCoexisting(ctx, mindId)) {
               return {
                 ok: false,
                 error: "refused_in_coexisting_memory_backend_mode",
                 message: MEMORY_BACKEND_COEXISTENCE_REFUSAL_MESSAGE,
               };
             }
-            const mindId = resolveMindId(ctx);
             const sessionId = resolveSessionId(ctx);
             const goal = typeof args.goal === "string" ? args.goal.trim() : "";
             if (!goal) throw new AmeClientError("invalid_request", "goal is required");
@@ -2660,11 +2822,26 @@ function buildAmePlugin(opts: {
               nextActions: strList(args.nextActions),
               checkpointId: typeof args.checkpointId === "string" ? args.checkpointId : undefined,
             });
-            return saveAndVerifyCompactionCheckpoint(client, mindId, ckpt, {
-              orgEnforceSafety: effectiveOrgEnforce,
-              preWriteEgressCheck: cfg.preWriteEgressCheck,
-              capturedFenceGen,
-            });
+            try {
+              return await saveAndVerifyCompactionCheckpoint(client, mindId, ckpt, {
+                orgEnforceSafety: effectiveOrgEnforce,
+                preWriteEgressCheck: cfg.preWriteEgressCheck,
+                capturedFenceGen,
+                isCoexisting: () => isMemoryBackendCoexisting(ctx, mindId),
+              });
+            } catch (err) {
+              if (
+                err instanceof AmeClientError &&
+                err.code === "refused_in_coexisting_memory_backend_mode"
+              ) {
+                return {
+                  ok: false,
+                  error: "refused_in_coexisting_memory_backend_mode",
+                  message: MEMORY_BACKEND_COEXISTENCE_REFUSAL_MESSAGE,
+                };
+              }
+              throw err;
+            }
           },
         });
 
@@ -2696,14 +2873,14 @@ function buildAmePlugin(opts: {
             const { args, ctx } = normalizeToolExecuteArgs(first, second, third);
             const denied = checkToolAuthorityDenied("ame_record_experience", ctx);
             if (denied) return denied;
-            if (isMemoryBackendCoexisting(ctx)) {
+            const mindId = resolveMindId(ctx);
+            if (isMemoryBackendCoexisting(ctx, mindId)) {
               return {
                 ok: false,
                 error: "refused_in_coexisting_memory_backend_mode",
                 message: MEMORY_BACKEND_COEXISTENCE_REFUSAL_MESSAGE,
               };
             }
-            const mindId = resolveMindId(ctx);
             const sessionId = resolveSessionId(ctx);
             const condition = typeof args.condition === "string" ? args.condition.trim() : "";
             const actionSummary =
@@ -2800,14 +2977,26 @@ function buildAmePlugin(opts: {
               typeof ctx?.runId === "string" && ctx.runId.trim().length > 0
                 ? ctx.runId.trim()
                 : "standalone";
-            return recordExperienceCard(client, mindId, card, {
+            const experienceRes = await recordExperienceCard(client, mindId, card, {
               sessionId,
               turnId,
               capturedEpoch,
               capturedFenceGen,
               preWriteEgressCheck: cfg.preWriteEgressCheck,
               orgEnforceSafety: cfg.orgEnforceSafety,
+              isCoexisting: () => isMemoryBackendCoexisting(ctx, mindId),
             });
+            if (
+              !experienceRes.ok &&
+              experienceRes.error === "refused_in_coexisting_memory_backend_mode"
+            ) {
+              return {
+                ok: false,
+                error: "refused_in_coexisting_memory_backend_mode",
+                message: MEMORY_BACKEND_COEXISTENCE_REFUSAL_MESSAGE,
+              };
+            }
+            return experienceRes;
           },
         });
       } else if (!exclusiveAlreadyRegistered) {

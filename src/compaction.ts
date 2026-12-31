@@ -223,6 +223,18 @@ export interface SaveCompactionCheckpointOptions {
   orgEnforceSafety?: boolean;
   preWriteEgressCheck?: boolean;
   capturedFenceGen?: number;
+  isCoexisting?: () => boolean;
+}
+
+const COEXISTENCE_REFUSAL_MESSAGE =
+  "Memory persistence and selective erasure are refused when memoryBackend=true (coexisting memory backend mode) because external memory backends may retain copies outside AME revocation authority, causing coexistence leakage.";
+
+function throwCoexistingRefusal(): never {
+  throw new AmeClientError(
+    "refused_in_coexisting_memory_backend_mode",
+    COEXISTENCE_REFUSAL_MESSAGE,
+    { bodyError: "refused_in_coexisting_memory_backend_mode" },
+  );
 }
 
 export type SaveCompactionCheckpointResult =
@@ -290,6 +302,10 @@ export async function saveAndVerifyCompactionCheckpoint(
   const orgEnforceSafety = opts?.orgEnforceSafety === true;
   const preWriteEgressCheck = orgEnforceSafety || opts?.preWriteEgressCheck !== false;
   const startFenceGen = opts?.capturedFenceGen ?? client.getFenceGeneration(mindId);
+
+  if (opts?.isCoexisting?.()) {
+    throwCoexistingRefusal();
+  }
 
   const isGuardInvalid = (): boolean =>
     !client.hasObservedRevocationEpoch(mindId) ||
@@ -373,6 +389,9 @@ export async function saveAndVerifyCompactionCheckpoint(
   };
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (opts?.isCoexisting?.()) {
+      throwCoexistingRefusal();
+    }
     if (isGuardInvalid()) {
       break;
     }
@@ -380,19 +399,23 @@ export async function saveAndVerifyCompactionCheckpoint(
     try {
       const outcome = await client.enqueueForMind(mindId, async () => {
         await client.awaitPendingDeletes(mindId);
+        if (opts?.isCoexisting?.()) {
+          return { coexisting: true as const, stale: false as const, retryable: false as const };
+        }
         if (isGuardInvalid()) {
-          return { stale: true as const, retryable: false as const };
+          return { coexisting: false as const, stale: true as const, retryable: false as const };
         }
         const batchRes = await client.ingestMemoriesBatch(mindId, [item], { idempotencyKey });
         const first = Array.isArray(batchRes.results) ? batchRes.results[0] : undefined;
         if (typeof first?.error === "string" && isStaleRevocationEpochText(first.error)) {
           client.markEpochUncertain(mindId);
-          return { stale: true as const, retryable: false as const };
+          return { coexisting: false as const, stale: true as const, retryable: false as const };
         }
         if (!first || first.ok !== true || !first.memoryId) {
           const nonRetryable =
             typeof first?.error === "string" && first.error.trim().length > 0;
           return {
+            coexisting: false as const,
             stale: false as const,
             verified: false as const,
             retryable: !nonRetryable,
@@ -435,6 +458,7 @@ export async function saveAndVerifyCompactionCheckpoint(
 
         if (!matched) {
           return {
+            coexisting: false as const,
             stale: false as const,
             verified: false as const,
             retryable: !isGuardInvalid(),
@@ -447,10 +471,11 @@ export async function saveAndVerifyCompactionCheckpoint(
           client.getFenceGeneration(mindId) !== startFenceGen ||
           client.getRevocationEpoch(mindId) !== ckpt.revocationEpoch
         ) {
-          return { stale: true as const, retryable: false as const };
+          return { coexisting: false as const, stale: true as const, retryable: false as const };
         }
 
         return {
+          coexisting: false as const,
           stale: false as const,
           verified: true as const,
           retryable: false as const,
@@ -462,6 +487,9 @@ export async function saveAndVerifyCompactionCheckpoint(
         };
       });
 
+      if (outcome.coexisting) {
+        throwCoexistingRefusal();
+      }
       if (outcome.stale) {
         break;
       }
@@ -478,6 +506,12 @@ export async function saveAndVerifyCompactionCheckpoint(
         break;
       }
     } catch (err) {
+      if (
+        err instanceof AmeClientError &&
+        err.code === "refused_in_coexisting_memory_backend_mode"
+      ) {
+        throw err;
+      }
       if (isStaleRevocationEpochError(err)) {
         client.markEpochUncertain(mindId);
         break;

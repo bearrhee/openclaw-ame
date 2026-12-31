@@ -132,7 +132,7 @@ describe("OpenClaw Phase 1 — Plugin IDs, Manifests, package.json & SKILL.md", 
     }
 
     const pkg = readJson("package.json");
-    assert.equal(pkg.version, "0.2.0");
+    assert.equal(pkg.version, "0.2.1");
     assert.equal(pkg.license, "MIT");
     assert.deepEqual(pkg.dependencies ?? {}, {});
     const oc = pkg.openclaw as { extensions?: string[]; build?: { openclawVersion?: string } };
@@ -457,6 +457,172 @@ describe("OpenClaw Phase 1 — Coexisting memoryBackend Refusal", () => {
       calls.some((c) => c.method === "POST" && c.url.endsWith("/memories")),
       false,
       "zero POST /memories calls expected",
+    );
+  });
+
+  it("persists coexistence mode after providerRuntime.open({ memoryBackend: true }) and scopes per-mind open({ mindId, memoryBackend: true })", async () => {
+    const mutatedPaths: string[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "DELETE" || (method === "POST" && (url.endsWith("/memories") || url.endsWith("/memories/batch")))) {
+        mutatedPaths.push(`${method} ${url}`);
+      }
+      if (url.endsWith("/v1/safety/turn-directives")) {
+        return new Response(
+          JSON.stringify({
+            directives: [],
+            sublimation: null,
+            deferImmediately: false,
+            deescalationActive: false,
+            checkReply: false,
+            checkReasons: [],
+            stateToken: "ams1.syn.p1",
+            stateStatus: "new",
+            revocationEpoch: 1,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/safety/egress-check")) {
+        return new Response(
+          JSON.stringify({
+            mindId: "mind-solo",
+            targetChannel: "memory",
+            verdict: "pass",
+            redactions: [],
+            matchedRules: [],
+            revocationEpoch: 1,
+            checkedAtIso: new Date().toISOString(),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/v1/minds/") && !url.includes("/memories")) {
+        const mindId = decodeURIComponent(url.split("/v1/minds/")[1] ?? "mind");
+        return new Response(JSON.stringify({ mindId, revocationEpoch: 1 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/memories/search")) {
+        return new Response(
+          JSON.stringify({ mindId: "mind", query: "q", revocationEpoch: 1, totalMatches: 0, results: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/memories") && method === "POST") {
+        return new Response(
+          JSON.stringify({ memoryId: "mem-solo-1", mindId: "mind-solo", content: "ok", summary: "ok", salience: 0.6, turnIndex: 1, revocationEpoch: 1 }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    // Case A: plugin-wide open({ memoryBackend: true }) (no mindId) blocks all subsequent hooks & tools omitting memoryBackend
+    const globalHost = createHarness({
+      baseUrl: "http://127.0.0.1:8090",
+      mindId: "mind-default",
+      memoryBackend: false,
+      fetchImpl: mockFetch,
+    });
+    createAmeMemoryPlugin().register(globalHost.api);
+    await globalHost.getMemoryCapability()!.providerRuntime.open({ memoryBackend: true });
+
+    await globalHost.hooks.get("before_prompt_build")!(
+      { runId: "r-glob", userMessage: "Hello" },
+      { mindId: "mind-default", sessionId: "s-glob", runId: "r-glob" },
+    );
+    globalHost.hooks.get("agent_end")!(
+      { runId: "r-glob", messages: [{ role: "user", content: "MUST_NOT_WRITE" }], success: true },
+      { mindId: "mind-default", sessionId: "s-glob", runId: "r-glob" },
+    );
+    const gStore = (await globalHost.tools
+      .get("ame_memory_store")!
+      .execute({ content: "blocked" }, { mindId: "mind-default", sessionId: "s-glob", runId: "r-glob" })) as Record<string, unknown>;
+    assert.equal(gStore.error, "refused_in_coexisting_memory_backend_mode");
+    const gForget = (await globalHost.tools
+      .get("ame_forget_selective")!
+      .execute({ memoryId: "m1" }, { mindId: "mind-default" })) as Record<string, unknown>;
+    assert.equal(gForget.error, "refused_in_coexisting_memory_backend_mode");
+    const gCkpt = (await globalHost.tools
+      .get("ame_checkpoint_save")!
+      .execute({ goal: "blocked" }, { mindId: "mind-default", sessionId: "s-glob", runId: "r-glob" })) as Record<string, unknown>;
+    assert.equal(gCkpt.error, "refused_in_coexisting_memory_backend_mode");
+    const gExp = (await globalHost.tools
+      .get("ame_record_experience")!
+      .execute(
+        { condition: "c", actionSummary: "a", resolution: "r", provenance: "test_verified" },
+        { mindId: "mind-default", sessionId: "s-glob", runId: "r-glob" },
+      )) as Record<string, unknown>;
+    assert.equal(gExp.error, "refused_in_coexisting_memory_backend_mode");
+    assert.equal(
+      globalHost.getMemoryCapability()!.providerFlushPlanResolver!({ mindId: "mind-default" }),
+      null,
+    );
+
+    // Case B: per-mind open({ mindId: "mind-coex", memoryBackend: true }) blocks mind-coex while leaving mind-solo unaffected
+    const scopedHost = createHarness({
+      baseUrl: "http://127.0.0.1:8090",
+      mindId: "mind-solo",
+      memoryBackend: false,
+      fetchImpl: mockFetch,
+    });
+    createAmeMemoryPlugin().register(scopedHost.api);
+    await scopedHost.getMemoryCapability()!.providerRuntime.open({
+      mindId: "mind-coex",
+      memoryBackend: true,
+    });
+
+    await scopedHost.hooks.get("before_prompt_build")!(
+      { runId: "r-coex", userMessage: "Start coex" },
+      { mindId: "mind-coex", sessionId: "s-coex", runId: "r-coex" },
+    );
+    scopedHost.hooks.get("agent_end")!(
+      { runId: "r-coex", messages: [{ role: "user", content: "MUST_NOT_WRITE_COEX" }], success: true },
+      { mindId: "mind-coex", sessionId: "s-coex", runId: "r-coex" },
+    );
+    for (const [toolName, args] of [
+      ["ame_memory_store", { content: "blocked" }],
+      ["ame_forget_selective", { memoryId: "m1" }],
+      ["ame_checkpoint_save", { goal: "blocked" }],
+      ["ame_record_experience", { condition: "c", actionSummary: "a", resolution: "r", provenance: "test_verified" }],
+    ] as const) {
+      const res = (await scopedHost.tools
+        .get(toolName)!
+        .execute(args, { mindId: "mind-coex", sessionId: "s-coex", runId: "r-coex" })) as Record<string, unknown>;
+      assert.equal(res.error, "refused_in_coexisting_memory_backend_mode", `${toolName} must refuse mind-coex`);
+    }
+    assert.equal(
+      scopedHost.getMemoryCapability()!.providerFlushPlanResolver!({ mindId: "mind-coex" }),
+      null,
+    );
+
+    // Also refuse if args.mindId targets mind-coex even when ctx omits mindId
+    const spoofedStore = (await scopedHost.tools
+      .get("ame_memory_store")!
+      .execute({ content: "blocked", mindId: "mind-coex" })) as Record<string, unknown>;
+    assert.equal(spoofedStore.error, "refused_in_coexisting_memory_backend_mode");
+
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(mutatedPaths, [], "zero mutations expected for coexisting minds");
+
+    // mind-solo remains unaffected and can write normally
+    await scopedHost.hooks.get("before_prompt_build")!(
+      { runId: "r-solo", userMessage: "Start solo" },
+      { mindId: "mind-solo", sessionId: "s-solo", runId: "r-solo" },
+    );
+    const soloStore = (await scopedHost.tools
+      .get("ame_memory_store")!
+      .execute({ content: "allowed solo memory" }, { mindId: "mind-solo", sessionId: "s-solo", runId: "r-solo" })) as Record<string, unknown>;
+    assert.equal(soloStore.ok, true, "mind-solo must remain unaffected by mind-coex coexistence");
+    assert.ok(
+      scopedHost.getMemoryCapability()!.providerFlushPlanResolver!({ mindId: "mind-solo" }) !== null,
+      "mind-solo flush plan must remain available",
     );
   });
 });

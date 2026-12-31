@@ -110,6 +110,19 @@ export interface RecordExperienceCardOptions {
   capturedFenceGen: number;
   preWriteEgressCheck?: boolean;
   orgEnforceSafety?: boolean;
+  isCoexisting?: () => boolean;
+}
+
+const EXPERIENCE_COEXISTENCE_REFUSAL_MESSAGE =
+  "Memory persistence and selective erasure are refused when memoryBackend=true (coexisting memory backend mode) because external memory backends may retain copies outside AME revocation authority, causing coexistence leakage.";
+
+function buildExperienceCoexistingRefusal() {
+  return {
+    ok: false as const,
+    error: "refused_in_coexisting_memory_backend_mode" as const,
+    reason: "refused_in_coexisting_memory_backend_mode",
+    message: EXPERIENCE_COEXISTENCE_REFUSAL_MESSAGE,
+  };
 }
 
 export type RecordExperienceCardResult =
@@ -139,6 +152,10 @@ export async function recordExperienceCard(
   const capped = normalizeCard(card);
   const serialized = serializeExperienceCard(capped);
   const preWriteEgressCheck = opts.orgEnforceSafety === true || opts.preWriteEgressCheck !== false;
+
+  if (opts.isCoexisting?.()) {
+    return buildExperienceCoexistingRefusal();
+  }
 
   if (preWriteEgressCheck) {
     try {
@@ -195,6 +212,9 @@ export async function recordExperienceCard(
   try {
     return await client.enqueueForMind(mindId, async () => {
       await client.awaitPendingDeletes(mindId);
+      if (opts.isCoexisting?.()) {
+        return buildExperienceCoexistingRefusal();
+      }
       if (client.isStaleWrite(mindId, opts.capturedEpoch, opts.capturedFenceGen)) {
         client.recordDroppedStaleWrite();
         return {
