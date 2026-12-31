@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install typecheck and test tooling
+        run: npm install --no-save typescript@5.9.3 tsx@4.23.15 @types/node@22.20.8
+      - name: Typecheck (@ame/openclaw-ame)
+        run: npx tsc -p tsconfig.json --noEmit
+      - name: Typecheck (@ame/openclaw-ame-memory)
+        run: npx tsc -p packages/openclaw-ame-memory/tsconfig.json --noEmit
+      - name: Build both packages
+        run: |
+          npx tsc -p tsconfig.json
+          npx tsc -p packages/openclaw-ame-memory/tsconfig.json
+      - name: Run unit and contract tests
+        run: >
+          npx tsx --test
+          test/openclaw-ame.test.ts
+          test/phase0-host-contract.test.ts
+          test/phase1-core.test.ts
+          test/phase2-boosters.test.ts
+          test/phase3-trust-kit.test.ts
+          packages/openclaw-ame-memory/test/openclaw-ame-memory.test.ts

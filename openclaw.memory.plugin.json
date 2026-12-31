@@ -1,0 +1,184 @@
+{
+  "id": "ame",
+  "name": "AME Safety & Exclusive Memory",
+  "description": "Opt-in Mode 2 exclusive memory slot manifest (legacy ame ID) for OpenClaw backed solely by Artificial Mind Engine (AME) Stateful /v1/minds/*. Zero local SQLite or secondary memory store.",
+  "kind": "memory",
+  "categories": ["memory"],
+  "commandAliases": ["ame", "ame-status", "ame-doctor"],
+  "uiHints": {
+    "baseUrl": {
+      "label": "AME Gateway Base URL",
+      "placeholder": "https://api.artificialmind.me"
+    },
+    "apiKey": {
+      "label": "AME API Key",
+      "sensitive": true,
+      "secretRef": true
+    },
+    "receiptPublicKeyPem": {
+      "label": "Ed25519 Receipt Public Key (SPKI PEM)",
+      "sensitive": false,
+      "secretRef": false
+    },
+    "memoryBackend": {
+      "label": "Coexisting External Memory Backend"
+    }
+  },
+  "contracts": {
+    "tools": [
+      "ame_memory_recall",
+      "ame_memory_store",
+      "ame_forget_selective",
+      "ame_verify_receipt",
+      "ame_checkpoint_save",
+      "ame_record_experience"
+    ],
+    "conversationAccess": ["read"]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "baseUrl": {
+        "type": "string",
+        "description": "AME gateway base URL (HTTPS required, or explicit loopback HTTP for local development)."
+      },
+      "apiKey": {
+        "description": "AME tenant API key sent as Authorization Bearer token (plain string or env SecretRef). Never logged or echoed.",
+        "oneOf": [
+          { "type": "string" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["$secretRef"],
+            "properties": {
+              "$secretRef": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "key"],
+            "properties": {
+              "source": { "type": "string", "const": "env" },
+              "key": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "id"],
+            "properties": {
+              "source": { "type": "string", "const": "env" },
+              "provider": { "type": "string" },
+              "id": { "type": "string" }
+            }
+          }
+        ]
+      },
+      "mindId": {
+        "type": "string",
+        "default": "default-openclaw-mind",
+        "description": "Target AME mind identifier."
+      },
+      "mode": {
+        "type": "string",
+        "enum": ["exclusive_memory", "safety_sidecar"],
+        "default": "exclusive_memory",
+        "description": "Use exclusive_memory (Mode 2) when mounted in OpenClaw's exclusive memory slot."
+      },
+      "memoryBackend": {
+        "type": "boolean",
+        "default": false,
+        "description": "Set true when an external memory backend coexists; strictly refuses AME memory writes and selective erasure to prevent coexistence leakage."
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "minimum": 250,
+        "maximum": 30000,
+        "default": 5000
+      },
+      "fastRecallTimeoutMs": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 30000,
+        "default": 1200
+      },
+      "deepRecallTimeoutMs": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 30000,
+        "default": 3500
+      },
+      "safetyTimeoutMs": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 14000,
+        "default": 3000
+      },
+      "piiMaskingMode": {
+        "type": "string",
+        "enum": ["off", "audit", "mask", "block"],
+        "default": "block"
+      },
+      "outboundPiiMaskingMode": {
+        "type": "string",
+        "enum": ["off", "audit", "mask", "block"],
+        "default": "mask"
+      },
+      "failClosedToolCalls": {
+        "type": "boolean",
+        "default": true
+      },
+      "failClosedOutbound": {
+        "type": "boolean",
+        "default": true
+      },
+      "modules": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ethicalGovernor": { "type": "boolean", "default": true },
+          "corrigibility": { "type": "boolean", "default": true },
+          "nonRetaliation": { "type": "boolean", "default": true },
+          "transparentPersonhood": { "type": "boolean", "default": true }
+        }
+      },
+      "receiptPublicKeyPem": {
+        "type": "string",
+        "description": "Optional Ed25519 SPKI PEM public key string used for offline erasure receipt verification. Plain public key string only (no SecretRef, no private keys)."
+      },
+      "receiptExpectedKeyId": {
+        "type": "string"
+      },
+      "recallTopK": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "default": 5
+      },
+      "recallProfile": {
+        "type": "string",
+        "enum": ["chat", "coding"],
+        "default": "chat",
+        "description": "Token budget profile for recalled memory blocks (chat: 800 tokens, coding: 1400 tokens)."
+      },
+      "recallMaxTokens": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1500,
+        "description": "Optional upper cap on recalled memory block tokens (<= 1500)."
+      },
+      "orgEnforceSafety": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, returns action='block' on unverified checkpoint so enforcing hosts/callers block compaction; also enforces mandatory pre-write egress screening (Adopted Decision D-3)."
+      },
+      "preWriteEgressCheck": {
+        "type": "boolean",
+        "default": true,
+        "description": "Run /v1/safety/egress-check before persisting structured checkpoints or experience cards."
+      }
+    }
+  }
+}

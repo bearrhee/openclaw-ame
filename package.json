@@ -1,0 +1,68 @@
+{
+  "name": "@ame/openclaw-ame",
+  "version": "0.2.0",
+  "description": "MIT OpenClaw plugin for Artificial Mind Engine (AME): Mode 1 safety sidecar and opt-in Mode 2 exclusive memory provider with D3 revocation epoch fencing and Ed25519 receipt verification. Zero runtime dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "openclaw-ame": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "default": "./dist/cli.js"
+    },
+    "./mock-gateway": {
+      "types": "./dist/mock-gateway.d.ts",
+      "default": "./dist/mock-gateway.js"
+    }
+  },
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "openclaw.memory.plugin.json",
+    "SKILL.md",
+    "README.md",
+    "SECURITY-BOUNDARIES.md",
+    "LICENSE",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "openclaw": {
+    "extensions": ["./dist/index.js"],
+    "build": {
+      "openclawVersion": ">=2026.12.0"
+    },
+    "compat": {
+      "pluginApi": ">=2026.12.0"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npx tsx --test test/openclaw-ame.test.ts test/phase0-host-contract.test.ts test/phase1-core.test.ts test/phase2-boosters.test.ts test/phase3-trust-kit.test.ts"
+  },
+  "dependencies": {},
+  "keywords": [
+    "openclaw",
+    "ame",
+    "artificial-mind-engine",
+    "safety",
+    "memory",
+    "d3-erasure",
+    "ed25519"
+  ]
+}

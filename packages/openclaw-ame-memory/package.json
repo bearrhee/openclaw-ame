@@ -1,0 +1,51 @@
+{
+  "name": "@ame/openclaw-ame-memory",
+  "version": "0.2.0",
+  "description": "Canonical MIT OpenClaw exclusive memory plugin backed by Artificial Mind Engine (AME) Stateful /v1/minds/* with D3 revocation epoch fencing and Ed25519 receipt verification.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "README.md",
+    "SKILL.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "openclaw": {
+    "extensions": ["./dist/index.js"],
+    "compat": {
+      "pluginApi": ">=2026.12.0"
+    },
+    "build": {
+      "openclawVersion": ">=2026.12.0"
+    }
+  },
+  "dependencies": {
+    "@ame/openclaw-ame": "^0.2.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npx tsx --test test/openclaw-ame-memory.test.ts"
+  },
+  "keywords": [
+    "openclaw",
+    "ame",
+    "artificial-mind-engine",
+    "memory",
+    "d3-erasure",
+    "ed25519"
+  ]
+}
